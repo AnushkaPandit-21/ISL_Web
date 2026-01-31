@@ -353,9 +353,19 @@ async function loadWord(word){
 
   document.getElementById("subtitle").textContent =
     `Reference shown on left. Annotate collected clips on right.`;
-
+  
   const ref = document.getElementById("refVideo");
+
+// autoplay-safe reference video
   ref.src = mediaUrl(meta.reference_path);
+  ref.preload = "auto";
+  ref.muted = true;        // REQUIRED for autoplay
+  ref.autoplay = true;
+  ref.loop = true;
+  ref.playsInline = true;
+
+// force reload when word changes
+  ref.load();
 
   document.getElementById("prevBtn").disabled = !meta.prev_word;
   document.getElementById("nextBtn").disabled = !meta.next_word;
@@ -387,9 +397,15 @@ async function loadWord(word){
     const vid = document.createElement("video");
     vid.className = "clip";
     vid.controls = true;
-    vid.preload = "none";
-    vid.dataset.src = mediaUrl(v.collected_path);
-    vid.dataset.loaded = "0";
+
+// autoplay-safe settings (browser-compliant)
+    vid.src = mediaUrl(v.collected_path);
+    vid.preload = "auto";
+    vid.muted = true;        // REQUIRED for autoplay
+    vid.autoplay = true;
+    vid.loop = true;
+    vid.playsInline = true; // iOS / Chromium safe 
+
 
     const status = document.createElement("div");
     status.className = "status";
@@ -484,15 +500,6 @@ async function loadWord(word){
         status.textContent = "❌ Frames exception: " + e;
       }
     }
-
-    vid.addEventListener("play", () => {
-      if (vid.dataset.loaded === "0"){
-        status.textContent = "Loading preview video…";
-        vid.src = vid.dataset.src;
-        vid.load();
-        vid.dataset.loaded = "1";
-      }
-    });
 
     vid.addEventListener("error", () => {
       status.textContent = "❌ Video failed. Click Load Frames.";
