@@ -59,9 +59,20 @@ app.add_middleware(
 # ---------------- DB ----------------
 
 def db() -> sqlite3.Connection:
-    conn = sqlite3.connect(DB_PATH)
+    conn = sqlite3.connect(
+        DB_PATH,
+        timeout=30,
+        check_same_thread=False
+    )
     conn.row_factory = sqlite3.Row
+
+    # ✅ Enable WAL to prevent write locks
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA synchronous=NORMAL;")
+
     return conn
+
+
 
 def init_db():
     conn = db()
@@ -82,7 +93,7 @@ def init_db():
     cur.execute("""
         CREATE TABLE IF NOT EXISTS annotations (
             video_id INTEGER PRIMARY KEY,
-            label TEXT NOT NULL CHECK(label IN ('correct','wrong')),
+            label TEXT NOT NULL CHECK(label IN ('correct','comment')),
             note TEXT,
             updated_at TEXT DEFAULT (datetime('now'))
         )
@@ -543,29 +554,41 @@ def user_word_detail(user_id: str, word: str):
 
 # ---------------- ANNOTATION + EXPORT ----------------
 
+
+
 @app.post("/api/annotate")
 def annotate(video_id: int, label: str, note: Optional[str] = None):
-    if label not in ("correct", "wrong"):
-        raise HTTPException(status_code=400, detail="label must be 'correct' or 'wrong'")
+    if label not in ("correct", "comment"):
+        raise HTTPException(status_code=400, detail="invalid label")
 
-    conn = db()
-    cur = conn.cursor()
-    cur.execute("SELECT id FROM videos WHERE id = ?", (video_id,))
-    if not cur.fetchone():
-        conn.close()
-        raise HTTPException(status_code=404, detail="video_id not found")
+    conn = None
+    try:
+        conn = db()
+        cur = conn.cursor()
 
-    cur.execute("""
-        INSERT INTO annotations(video_id, label, note)
-        VALUES (?,?,?)
-        ON CONFLICT(video_id) DO UPDATE SET
-            label=excluded.label,
-            note=excluded.note,
-            updated_at=datetime('now')
-    """, (video_id, label, note))
-    conn.commit()
-    conn.close()
-    return {"ok": True}
+        cur.execute("SELECT id FROM videos WHERE id = ?", (video_id,))
+        if not cur.fetchone():
+            raise HTTPException(status_code=404, detail="video_id not found")
+
+        cur.execute("""
+            INSERT INTO annotations(video_id, label, note)
+            VALUES (?,?,?)
+            ON CONFLICT(video_id) DO UPDATE SET
+                label=excluded.label,
+                note=excluded.note,
+                updated_at=datetime('now')
+        """, (video_id, label, note))
+
+        conn.commit()
+        return {"ok": True}
+
+    except sqlite3.OperationalError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+    finally:
+        if conn:
+            conn.close()
+
 
 @app.get("/api/export.csv")
 def export_csv():

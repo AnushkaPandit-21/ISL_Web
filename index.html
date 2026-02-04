@@ -525,13 +525,25 @@ async function loadWord(word){
       await loadWord(currentWord);
     };
 
+
     const bad = document.createElement("button");
     bad.className = "btn bad";
-    bad.textContent = (v.label === "wrong") ? "❌ Wrong (saved)" : "❌ Wrong";
+    bad.textContent = (v.label === "comment")
+      ? "💬 Comment (saved)"
+      : "💬 Comment";
+
     bad.onclick = async () => {
-      await saveLabel(v.id, "wrong");
+      const reason = prompt("Why is this commented? (required)");
+
+      if (!reason || !reason.trim()){
+        alert("Comment reason is required.");
+        return;
+      }
+
+      await saveLabel(v.id, "comment", reason.trim());
       await loadWord(currentWord);
     };
+
 
     row.appendChild(loadFramesBtn);
     row.appendChild(good);
@@ -548,14 +560,22 @@ async function loadWord(word){
   }
 }
 
-async function saveLabel(video_id, label){
+
+async function saveLabel(video_id, label, note=null){
   const params = new URLSearchParams({ video_id, label });
-  const res = await fetch(`/api/annotate?${params.toString()}`, { method: "POST" });
-  if(!res.ok){
+  if (note) params.append("note", note);
+
+  const res = await fetch(`/api/annotate?${params.toString()}`, {
+    method: "POST"
+  });
+
+  if (!res.ok){
     const t = await res.text();
     alert("Save failed: " + t);
+    throw new Error(t);
   }
 }
+
 
 document.getElementById("userSelect").onchange = async (e) => {
   await loadUser(e.target.value);
