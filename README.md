@@ -68,7 +68,7 @@ This tool expects datasets to be present locally:
 
 ##Step 4: Run the Server
 -Start the FastAPI server using Uvicorn:
--uvicorn Updated_app_06-02-2026.py:app --reload --host 127.0.0.1 --port 8000
+-uvicorn app_3:app --reload --host 127.0.0.1 --port 8000
 
 ##Step 5: Open the Web App
 -Open your browser and go to:
