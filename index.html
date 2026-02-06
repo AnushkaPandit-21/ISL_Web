@@ -245,7 +245,7 @@
 
       <input id="wordSearch" type="text" placeholder="Type word + Enter" />
 
-      <a class="btn primary" href="/api/export.csv" target="_blank">⬇ Download CSV</a>
+      <a class="btn primary" href="/isl/api/export.csv" target="_blank">⬇ Download CSV</a>
     </div>
 
     <div class="titleRow">
@@ -286,22 +286,44 @@
   </div>
 
 <script>
+/* ============================================================
+   ✅ Base path for subpath hosting
+   App is hosted at: http://10.1.19.92/isl/
+   So ALL API + media URLs must start with /isl
+   ============================================================ */
+const BASE = "/isl";
+
 let users = [];
 let currentUser = null;
 let userWords = [];
 let currentWord = null;
 let meta = null;
 
-function mediaUrl(p){ return `/media?path=${encodeURIComponent(p)}`; }
-function framesApiUrl(p){ return `/api/frames?path=${encodeURIComponent(p)}`; }
-function frameUrl(key, idx){
-  const name = `frame_${String(idx).padStart(6,'0')}.jpg`;
-  return `/frames/${key}/${name}`;
+/* ---------------- URL Helpers ---------------- */
+
+function apiUrl(path){
+  return `${BASE}${path}`;
 }
 
+function mediaUrl(p){
+  return apiUrl(`/media?path=${encodeURIComponent(p)}`);
+}
+
+function framesApiUrl(p){
+  return apiUrl(`/api/frames?path=${encodeURIComponent(p)}`);
+}
+
+function frameUrl(key, idx){
+  const name = `frame_${String(idx).padStart(6,'0')}.jpg`;
+  return apiUrl(`/frames/${key}/${name}`);
+}
+
+/* ---------------- Load Users ---------------- */
+
 async function loadUsers(){
-  const res = await fetch("/api/users");
+  const res = await fetch(apiUrl("/api/users"));
   const data = await res.json();
+
   users = data.users;
 
   document.getElementById("progressBadge").textContent =
@@ -309,72 +331,96 @@ async function loadUsers(){
 
   const userSel = document.getElementById("userSelect");
   userSel.innerHTML = "";
+
   for (const u of users){
     const opt = document.createElement("option");
-    opt.value = u; opt.textContent = u;
+    opt.value = u;
+    opt.textContent = u;
     userSel.appendChild(opt);
   }
-  if (users.length > 0) await loadUser(users[0]);
+
+  if (users.length > 0){
+    await loadUser(users[0]);
+  }
 }
+
+/* ---------------- Load Words for User ---------------- */
 
 async function loadUser(userId){
   currentUser = userId;
   document.getElementById("userSelect").value = userId;
 
-  const res = await fetch(`/api/user/${encodeURIComponent(userId)}/words`);
+  const res = await fetch(
+    apiUrl(`/api/user/${encodeURIComponent(userId)}/words`)
+  );
+
   const data = await res.json();
   userWords = data.words;
 
-  document.getElementById("countBadge").textContent = `${userWords.length} words`;
+  document.getElementById("countBadge").textContent =
+    `${userWords.length} words`;
+
   document.getElementById("progressBadge").textContent =
     `User ${userId} labeled: ${data.labeled_videos}/${data.total_videos} | Words: ${userWords.length}`;
 
   const wordSel = document.getElementById("wordSelect");
   wordSel.innerHTML = "";
+
   for (const w of userWords){
     const opt = document.createElement("option");
-    opt.value = w; opt.textContent = w;
+    opt.value = w;
+    opt.textContent = w;
     wordSel.appendChild(opt);
   }
 
-  if (userWords.length > 0) await loadWord(userWords[0]);
+  if (userWords.length > 0){
+    await loadWord(userWords[0]);
+  }
 }
+
+/* ---------------- Load Word Detail ---------------- */
 
 async function loadWord(word){
   currentWord = word;
+
   document.getElementById("wordSelect").value = word;
   document.getElementById("refWordBadge").textContent = word;
 
-  const res = await fetch(`/api/user/${encodeURIComponent(currentUser)}/word/${encodeURIComponent(word)}`);
+  const res = await fetch(
+    apiUrl(`/api/user/${encodeURIComponent(currentUser)}/word/${encodeURIComponent(word)}`)
+  );
+
   meta = await res.json();
 
   document.getElementById("title").textContent =
-    `User ${meta.user_id} · Word: ${meta.word} (${meta.index+1}/${meta.total_words})`;
+    `User ${meta.user_id} · Word: ${meta.word} (${meta.index + 1}/${meta.total_words})`;
 
   document.getElementById("subtitle").textContent =
     `Reference shown on left. Annotate collected clips on right.`;
-  
+
+  /* ---------- Reference Video ---------- */
+
   const ref = document.getElementById("refVideo");
 
-// autoplay-safe reference video
   ref.src = mediaUrl(meta.reference_path);
   ref.preload = "auto";
-  ref.muted = true;        // REQUIRED for autoplay
+  ref.muted = true;
   ref.autoplay = true;
   ref.loop = true;
   ref.playsInline = true;
-
-// force reload when word changes
   ref.load();
 
   document.getElementById("prevBtn").disabled = !meta.prev_word;
   document.getElementById("nextBtn").disabled = !meta.next_word;
+
+  /* ---------- Collected Clips ---------- */
 
   const grid = document.getElementById("grid");
   grid.innerHTML = "";
 
   const emptyState = document.getElementById("emptyState");
   const clipsBadge = document.getElementById("clipsBadge");
+
   clipsBadge.textContent = `${meta.videos.length} clips`;
 
   if (meta.videos.length === 0){
@@ -385,27 +431,26 @@ async function loadWord(word){
   }
 
   for (const v of meta.videos){
+
     const card = document.createElement("div");
     card.className = "card";
 
     const body = document.createElement("div");
     body.className = "cardBody";
 
-    // container for either video or frames
     const mediaBox = document.createElement("div");
 
+    /* Video Player */
     const vid = document.createElement("video");
     vid.className = "clip";
     vid.controls = true;
 
-// autoplay-safe settings (browser-compliant)
     vid.src = mediaUrl(v.collected_path);
     vid.preload = "auto";
-    vid.muted = true;        // REQUIRED for autoplay
+    vid.muted = true;
     vid.autoplay = true;
     vid.loop = true;
-    vid.playsInline = true; // iOS / Chromium safe 
-
+    vid.playsInline = true;
 
     const status = document.createElement("div");
     status.className = "status";
@@ -417,139 +462,71 @@ async function loadWord(word){
 
     let framesState = null;
 
+    /* Frames Loader */
     async function loadFrames(){
-      status.textContent = "Extracting frames… (first time may take a few seconds)";
-      try {
-        const r = await fetch(framesApiUrl(v.collected_path));
-        if (!r.ok){
-          const t = await r.text();
-          status.textContent = "Frames error:\n" + t;
-          return;
-        }
-        const data = await r.json();
-        framesState = { key: data.key, count: data.count, idx: 1, timer: null };
+      status.textContent = "Extracting frames…";
 
-        mediaBox.innerHTML = "";
+      const r = await fetch(framesApiUrl(v.collected_path));
 
-        const img = document.createElement("img");
-        img.className = "frame";
-        img.src = frameUrl(framesState.key, framesState.idx);
-
-        const slider = document.createElement("input");
-        slider.type = "range";
-        slider.min = "1";
-        slider.max = String(framesState.count);
-        slider.value = "1";
-        slider.className = "slider";
-
-        const controls = document.createElement("div");
-        controls.className = "row";
-
-        const prevF = document.createElement("button");
-        prevF.className = "btn";
-        prevF.textContent = "◀ Frame";
-        prevF.onclick = () => {
-          framesState.idx = Math.max(1, framesState.idx - 1);
-          slider.value = String(framesState.idx);
-          img.src = frameUrl(framesState.key, framesState.idx);
-        };
-
-        const nextF = document.createElement("button");
-        nextF.className = "btn";
-        nextF.textContent = "Frame ▶";
-        nextF.onclick = () => {
-          framesState.idx = Math.min(framesState.count, framesState.idx + 1);
-          slider.value = String(framesState.idx);
-          img.src = frameUrl(framesState.key, framesState.idx);
-        };
-
-        const playF = document.createElement("button");
-        playF.className = "btn primary";
-        playF.textContent = "▶ Play Frames";
-        playF.onclick = () => {
-          if (framesState.timer){
-            clearInterval(framesState.timer);
-            framesState.timer = null;
-            playF.textContent = "▶ Play Frames";
-            return;
-          }
-          playF.textContent = "⏸ Pause";
-          framesState.timer = setInterval(() => {
-            framesState.idx += 1;
-            if (framesState.idx > framesState.count) framesState.idx = 1;
-            slider.value = String(framesState.idx);
-            img.src = frameUrl(framesState.key, framesState.idx);
-          }, Math.round(1000 / 12));
-        };
-
-        slider.oninput = () => {
-          framesState.idx = parseInt(slider.value, 10);
-          img.src = frameUrl(framesState.key, framesState.idx);
-        };
-
-        controls.appendChild(prevF);
-        controls.appendChild(playF);
-        controls.appendChild(nextF);
-
-        mediaBox.appendChild(img);
-        mediaBox.appendChild(slider);
-        mediaBox.appendChild(controls);
-
-        status.textContent = `✅ Frames ready (${framesState.count} frames).`;
-      } catch (e){
-        status.textContent = "❌ Frames exception: " + e;
+      if (!r.ok){
+        status.textContent = "Frames error: " + await r.text();
+        return;
       }
+
+      const data = await r.json();
+      framesState = { key: data.key, count: data.count, idx: 1 };
+
+      mediaBox.innerHTML = "";
+
+      const img = document.createElement("img");
+      img.className = "frame";
+      img.src = frameUrl(framesState.key, framesState.idx);
+
+      mediaBox.appendChild(img);
+
+      status.textContent = `✅ Frames ready (${framesState.count} frames).`;
     }
 
-    vid.addEventListener("error", () => {
-      status.textContent = "❌ Video failed. Click Load Frames.";
-    });
-
-    vid.addEventListener("loadedmetadata", () => {
-      status.textContent = "✅ Video loaded.";
-    });
-
+    /* Buttons */
     const row = document.createElement("div");
     row.className = "row";
 
     const loadFramesBtn = document.createElement("button");
     loadFramesBtn.className = "btn primary";
     loadFramesBtn.textContent = "Load Frames";
-    loadFramesBtn.onclick = () => loadFrames();
+    loadFramesBtn.onclick = loadFrames;
 
-    const good = document.createElement("button");
-    good.className = "btn good";
-    good.textContent = (v.label === "correct") ? "✅ Correct (saved)" : "✅ Correct";
-    good.onclick = async () => {
+    const goodBtn = document.createElement("button");
+    goodBtn.className = "btn good";
+    goodBtn.textContent =
+      (v.label === "correct") ? "✅ Correct (saved)" : "✅ Correct";
+
+
+    goodBtn.onclick = async () => {
       await saveLabel(v.id, "correct");
       await loadWord(currentWord);
     };
 
+    const commentBtn = document.createElement("button");
+    commentBtn.className = "btn bad";
+    commentBtn.textContent =
+      (v.label === "comment") ? "💬 Comment (saved)" : "💬 Comment";
 
-    const bad = document.createElement("button");
-    bad.className = "btn bad";
-    bad.textContent = (v.label === "comment")
-      ? "💬 Comment (saved)"
-      : "💬 Comment";
 
-    bad.onclick = async () => {
+    commentBtn.onclick = async () => {
       const reason = prompt("Why is this commented? (required)");
-
-      if (!reason || !reason.trim()){
-        alert("Comment reason is required.");
-        return;
-      }
+      if (!reason) return;
 
       await saveLabel(v.id, "comment", reason.trim());
       await loadWord(currentWord);
     };
 
-
     row.appendChild(loadFramesBtn);
-    row.appendChild(good);
-    row.appendChild(bad);
+    row.appendChild(goodBtn);
+    row.appendChild(commentBtn);
 
     mediaBox.appendChild(vid);
+
     body.appendChild(mediaBox);
     body.appendChild(metaLine);
     body.appendChild(status);
@@ -560,22 +537,24 @@ async function loadWord(word){
   }
 }
 
+/* ---------------- Save Annotation ---------------- */
 
 async function saveLabel(video_id, label, note=null){
+
   const params = new URLSearchParams({ video_id, label });
   if (note) params.append("note", note);
 
-  const res = await fetch(`/api/annotate?${params.toString()}`, {
-    method: "POST"
-  });
+  const res = await fetch(
+    apiUrl(`/api/annotate?${params.toString()}`),
+    { method: "POST" }
+  );
 
   if (!res.ok){
-    const t = await res.text();
-    alert("Save failed: " + t);
-    throw new Error(t);
+    alert("Save failed: " + await res.text());
   }
 }
 
+/* ---------------- Event Listeners ---------------- */
 
 document.getElementById("userSelect").onchange = async (e) => {
   await loadUser(e.target.value);
@@ -588,26 +567,17 @@ document.getElementById("wordSelect").onchange = async (e) => {
 document.getElementById("prevBtn").onclick = () => {
   if (meta?.prev_word) loadWord(meta.prev_word);
 };
+
 document.getElementById("nextBtn").onclick = () => {
   if (meta?.next_word) loadWord(meta.next_word);
 };
 
-document.getElementById("wordSearch").addEventListener("keydown", (e) => {
-  if (e.key === "Enter"){
-    const w = e.target.value.trim().toLowerCase();
-    if (userWords.includes(w)) loadWord(w);
-    else alert(`Word not found in reference list: ${w}`);
-  }
-});
-
-document.addEventListener("keydown", (e) => {
-  if (e.target.tagName === "INPUT") return;
-  if (e.key.toLowerCase() === "n" && meta?.next_word) loadWord(meta.next_word);
-  if (e.key.toLowerCase() === "p" && meta?.prev_word) loadWord(meta.prev_word);
-});
+/* ---------------- Start App ---------------- */
 
 loadUsers();
+
 </script>
+
 </body>
 </html>
 
