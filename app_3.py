@@ -463,7 +463,7 @@ def startup():
 
 @app.get("/", response_class=HTMLResponse)
 def index():
-    html = APP_DIR / "index.html"
+    html = APP_DIR / "index_5.html"
     if not html.exists():
         return HTMLResponse("<h3>index.html not found</h3>", status_code=404)
     return HTMLResponse(html.read_text(encoding="utf-8"))
