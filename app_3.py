@@ -3,9 +3,13 @@ import sqlite3
 import hashlib
 import subprocess
 import time
+import string
+import math
 from pathlib import Path
 from typing import Optional, List, Iterator, Tuple, Dict
 
+from fastapi.responses import RedirectResponse
+from starlette.middleware.sessions import SessionMiddleware
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse, FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
@@ -15,7 +19,7 @@ DB_PATH = APP_DIR / "annotations.db"
 MAPPING_CSV = APP_DIR / "mapping.csv"
 
 # ✅ Reference folder (source of truth for all 500 words)
-REFERENCE_DIR = Path(r"/home/antpc/Downloads/5000_RTH_Videos (Copy)").resolve()
+REFERENCE_DIR = Path(r"/home/antpc/Desktop/5000_RTH_Videos (Copy)").resolve()
 
 # SAFE caches (originals untouched)
 PREVIEW_DIR = APP_DIR / "previews"
@@ -48,6 +52,21 @@ REFERENCE_WORDS: List[str] = []
 
 app = FastAPI(title="ISL Annotation Tool (User-wise, Option A: all reference words)")
 
+
+app.add_middleware(
+    SessionMiddleware,
+    secret_key="isl_annotation_secret_987654",
+
+    # ✅ Explicit cookie name
+    session_cookie="isl_session",
+
+    # ✅ Works well for normal browser navigation
+    same_site="lax",
+
+    # ✅ Set True only if you use HTTPS
+    https_only=False,
+)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],
@@ -78,6 +97,7 @@ def init_db():
     conn = db()
     cur = conn.cursor()
 
+    # ✅ videos table
     cur.execute("""
         CREATE TABLE IF NOT EXISTS videos (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -87,17 +107,22 @@ def init_db():
             user_id TEXT NOT NULL
         )
     """)
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_videos_word_user ON videos(word, user_id)")
-    cur.execute("CREATE INDEX IF NOT EXISTS idx_videos_user ON videos(user_id)")
 
+    # ✅ annotations table (double annotation)
     cur.execute("""
         CREATE TABLE IF NOT EXISTS annotations (
-            video_id INTEGER PRIMARY KEY,
+            video_id INTEGER,
+            annotator TEXT NOT NULL,
             label TEXT NOT NULL CHECK(label IN ('correct','comment')),
             note TEXT,
-            updated_at TEXT DEFAULT (datetime('now'))
+            updated_at TEXT DEFAULT (datetime('now')),
+            PRIMARY KEY (video_id, annotator)
         )
     """)
+
+    # indexes
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_videos_word_user ON videos(word, user_id)")
+    cur.execute("CREATE INDEX IF NOT EXISTS idx_videos_user ON videos(user_id)")
 
     conn.commit()
     conn.close()
@@ -451,26 +476,202 @@ def ensure_frames(original: Path) -> Tuple[str, int]:
             try: lock.unlink()
             except Exception: pass
 
+ROLE_RANGES = {}
+
+def build_role_ranges():
+    global ROLE_RANGES
+
+    ROLE_RANGES = {}
+
+    VIDEOS_PER_ROLE = 25
+
+    total_words = len(REFERENCE_WORDS)
+    num_groups = math.ceil(total_words / VIDEOS_PER_ROLE)
+
+    base_letters = string.ascii_uppercase[:num_groups]
+
+    for i, c in enumerate(base_letters):
+        start = i * VIDEOS_PER_ROLE
+        end = min(start + VIDEOS_PER_ROLE, total_words)
+
+        ROLE_RANGES[f"{c}1"] = (start, end)
+        ROLE_RANGES[f"{c}2"] = (start, end)
+
+    print("✅ ROLE_RANGES built:", ROLE_RANGES.keys())
+
 # ---------------- STARTUP ----------------
 
 @app.on_event("startup")
 def startup():
     init_db()
     load_mapping_if_needed()
-    scan_reference_folder()  # ✅ this is what makes words = 500
+    scan_reference_folder() 
+    build_role_ranges()
+     # ✅ this is what makes words = 500
 
 # ---------------- UI ----------------
 
-@app.get("/", response_class=HTMLResponse)
-def index():
+@app.get("/isl/", response_class=HTMLResponse)
+def index(request: Request):
+
+    # ✅ If not logged in → go to login page
+    return RedirectResponse(url="/isl/login")
+
+    # ✅ If logged in → load annotation tool
     html = APP_DIR / "index_5.html"
     if not html.exists():
         return HTMLResponse("<h3>index.html not found</h3>", status_code=404)
+
     return HTMLResponse(html.read_text(encoding="utf-8"))
+
+@app.get("/isl/admin", response_class=HTMLResponse)
+def admin_page(request: Request):
+
+    role = request.session.get("role")
+    if role != "Z":
+        raise HTTPException(status_code=403, detail="Admin only")
+
+    html = APP_DIR / "admin_review.html"
+    if not html.exists():
+        return HTMLResponse("<h3>admin_review.html not found</h3>", status_code=404)
+
+    return HTMLResponse(html.read_text(encoding="utf-8"))
+
+@app.get("/isl/tool", response_class=HTMLResponse)
+def tool(request: Request):
+
+    # must be logged in
+    if not request.session.get("role"):
+        return RedirectResponse(url="/isl/login")
+
+    html = APP_DIR / "index_5.html"
+    return HTMLResponse(html.read_text(encoding="utf-8"))
+
+
+
+@app.get("/isl/login", response_class=HTMLResponse)
+def login_page():
+    return HTMLResponse("""
+    <html>
+    <head>
+      <title>ISL Login</title>
+      <style>
+        body{
+          font-family: Arial;
+          background:#0b0f17;
+          color:white;
+          display:flex;
+          justify-content:center;
+          align-items:center;
+          height:100vh;
+        }
+        .box{
+          background:#121a27;
+          padding:35px;
+          border-radius:14px;
+          text-align:center;
+          width:320px;
+        }
+        input{
+          padding:12px;
+          font-size:16px;
+          width:90%;
+          border-radius:8px;
+          border:none;
+          outline:none;
+          text-align:center;
+        }
+        button{
+          padding:10px 20px;
+          margin-top:15px;
+          border:none;
+          border-radius:10px;
+          cursor:pointer;
+          font-weight:bold;
+        }
+      </style>
+    </head>
+
+    <body>
+      <div class="box">
+        <h2>Annotation Tool Login</h2>
+        <p>Enter key: <b>user_A1 ... user_U2</b> or <b>user_Z</b></p>
+
+        <input id="keyBox" placeholder="user_A"/>
+
+        <br/>
+        <button onclick="doLogin()">Sign In</button>
+
+        <p id="msg"></p>
+      </div>
+
+      <script>
+      async function doLogin(){
+        const key = document.getElementById("keyBox").value.trim();
+
+        // ✅ Correct API path (must include /isl/)
+        const res = await fetch("/isl/api/login", {
+          method:"POST",
+          headers: {"Content-Type":"application/json"},
+          body: JSON.stringify({key})
+        });
+
+        if(res.ok){
+          // ✅ Redirect into annotation tool
+          window.location.href = "/isl/tool";
+        } else {
+          document.getElementById("msg").innerText =
+            "❌ Invalid Key!";
+        }
+      }
+      </script>
+    </body>
+    </html>
+    """)
+
+
+# ------------------------------------
+
+@app.post("/isl/api/login")
+async def login(data: dict, request: Request):
+
+    key = data.get("key", "").strip()
+
+    if not key.startswith("user_"):
+        raise HTTPException(status_code=401, detail="Invalid login key")
+
+    role = key.replace("user_", "").upper()
+
+    # Admin
+    if role == "Z":
+        request.session["role"] = "Z"
+        return {"ok": True, "role": "Z"}
+
+    # Normal roles A–T
+    if role not in ROLE_RANGES:
+        raise HTTPException(status_code=401, detail="Invalid login key")
+
+    request.session["role"] = role
+    return {"ok": True, "role": role}
+
+
+
+
+# ---------------- WHO AM I (ROLE CHECK) ----------------
+
+@app.get("/isl/api/me")
+def me(request: Request):
+
+    role = request.session.get("role")
+
+    if not role:
+        raise HTTPException(status_code=401, detail="Not logged in")
+
+    return {"role": role}
 
 # ---------------- USER API ----------------
 
-@app.get("/api/users")
+@app.get("/isl/api/users")
 def list_users():
     conn = db()
     cur = conn.cursor()
@@ -481,7 +682,7 @@ def list_users():
         SELECT COUNT(*) AS total,
                SUM(CASE WHEN a.video_id IS NOT NULL THEN 1 ELSE 0 END) AS labeled
         FROM videos v
-        LEFT JOIN annotations a ON a.video_id = v.id
+            LEFT JOIN annotations a ON a.video_id = v.id
     """)
     overall = cur.fetchone()
     conn.close()
@@ -492,54 +693,87 @@ def list_users():
         "labeled_videos": int(overall["labeled"] or 0),
         "reference_words": len(REFERENCE_WORDS),
     }
+@app.get("/isl/api/user/{user_id}/words")
+def user_words(user_id: str, request: Request):
 
-# ✅ OPTION A: always return all reference words from folder
-@app.get("/api/user/{user_id}/words")
-def user_words(user_id: str):
+    role = request.session.get("role")
+    if not role:
+        raise HTTPException(status_code=401, detail="Not logged in")
+
     all_words = get_reference_words()
 
-    conn = db()
-    cur = conn.cursor()
-    cur.execute("""
-        SELECT COUNT(*) AS total,
-               SUM(CASE WHEN a.video_id IS NOT NULL THEN 1 ELSE 0 END) AS labeled
-        FROM videos v
-        LEFT JOIN annotations a ON a.video_id = v.id
-        WHERE v.user_id = ?
-    """, (user_id,))
-    stat = cur.fetchone()
-    conn.close()
+    # Admin sees all words
+    if role == "Z":
+        allowed_words = all_words
+
+    # Normal users see slice
+    elif role in ROLE_RANGES:
+        start, end = ROLE_RANGES[role]
+        allowed_words = all_words[start:end]
+
+    else:
+        raise HTTPException(status_code=403, detail="Invalid role")
 
     return {
         "user_id": user_id,
-        "words": all_words,
-        "total_words": len(all_words),
-        "total_videos": int(stat["total"]),
-        "labeled_videos": int(stat["labeled"] or 0),
+        "words": allowed_words,
+        "total_words": len(allowed_words),
+        "role": role
     }
 
-# ✅ OPTION A: always show reference; collected list may be empty
-@app.get("/api/user/{user_id}/word/{word}")
-def user_word_detail(user_id: str, word: str):
+
+
+@app.get("/isl/api/user/{user_id}/word/{word}")
+def user_word_detail(user_id: str, word: str, request: Request):
+
+    role = request.session.get("role")
+    if not role:
+        raise HTTPException(status_code=401, detail="Not logged in")
+
+    words = get_reference_words()
+
+    # ✅ Restrict access for normal users
+    if role != "Z":
+        start, end = ROLE_RANGES[role]
+        allowed_words = words[start:end]
+
+        if word.strip().lower() not in allowed_words:
+            raise HTTPException(status_code=403, detail="Word not allowed")
+
     word_l = word.strip().lower()
+
+    # Reference video path
     reference_path = get_reference_path(word_l)
 
-    # collected clips for this user+word (may be empty)
+    # ✅ Fetch collected clips + ONLY this annotator’s label
     conn = db()
     cur = conn.cursor()
+
     cur.execute("""
-        SELECT v.id, v.collected_path, v.user_id,
-               a.label, a.note, a.updated_at
+        SELECT v.id,
+               v.collected_path,
+               v.user_id,
+
+               a.label,
+               a.note,
+               a.updated_at
+
         FROM videos v
-        LEFT JOIN annotations a ON a.video_id = v.id
-        WHERE v.user_id = ? AND v.word = ?
+
+        LEFT JOIN annotations a
+          ON a.video_id = v.id
+         AND a.annotator = ?
+
+        WHERE v.user_id = ?
+          AND v.word = ?
+
         ORDER BY v.collected_path
-    """, (user_id, word_l))
+    """, (role, user_id, word_l))
+
     vids = [dict(r) for r in cur.fetchall()]
     conn.close()
 
-    words = get_reference_words()
-    idx = words.index(word_l) if word_l in words else 0
+    idx = words.index(word_l)
 
     return {
         "user_id": user_id,
@@ -556,51 +790,77 @@ def user_word_detail(user_id: str, word: str):
 
 
 
-@app.post("/api/annotate")
-def annotate(video_id: int, label: str, note: Optional[str] = None):
+@app.post("/isl/api/annotate")
+def annotate(video_id: int, label: str, request: Request, note: Optional[str] = None):
+
+    role = request.session.get("role")
+
+    # 1. Must be logged in
+    if not role:
+        raise HTTPException(status_code=401, detail="Not logged in")
+
+    # 2. ❌ Admin Z must not annotate
+    if role == "Z":
+        raise HTTPException(
+            status_code=403,
+            detail="Admin cannot annotate videos"
+        )
+
+    # 3. Validate label
     if label not in ("correct", "comment"):
-        raise HTTPException(status_code=400, detail="invalid label")
+        raise HTTPException(status_code=400, detail="Invalid label")
 
-    conn = None
-    try:
-        conn = db()
-        cur = conn.cursor()
+    annotator = role   # example: A1, A2
 
-        cur.execute("SELECT id FROM videos WHERE id = ?", (video_id,))
-        if not cur.fetchone():
-            raise HTTPException(status_code=404, detail="video_id not found")
-
-        cur.execute("""
-            INSERT INTO annotations(video_id, label, note)
-            VALUES (?,?,?)
-            ON CONFLICT(video_id) DO UPDATE SET
-                label=excluded.label,
-                note=excluded.note,
-                updated_at=datetime('now')
-        """, (video_id, label, note))
-
-        conn.commit()
-        return {"ok": True}
-
-    except sqlite3.OperationalError as e:
-        raise HTTPException(status_code=500, detail=str(e))
-
-    finally:
-        if conn:
-            conn.close()
-
-
-@app.get("/api/export.csv")
-def export_csv():
     conn = db()
     cur = conn.cursor()
+
+    # 4. Insert or update annotation
     cur.execute("""
-        SELECT v.word, v.user_id, v.reference_path, v.collected_path,
-               a.label, a.note, a.updated_at
+        INSERT INTO annotations(video_id, annotator, label, note)
+        VALUES (?,?,?,?)
+        ON CONFLICT(video_id, annotator) DO UPDATE SET
+            label=excluded.label,
+            note=excluded.note,
+            updated_at=datetime('now')
+    """, (video_id, annotator, label, note))
+
+    conn.commit()
+    conn.close()
+
+    return {"ok": True, "annotator": annotator}
+
+
+
+
+@app.get("/isl/api/export.csv")
+def export_csv(request: Request):
+
+    role = request.session.get("role")
+    if not role:
+        raise HTTPException(401, "Not logged in")
+
+    conn = db()
+    cur = conn.cursor()
+
+    cur.execute("""
+        SELECT v.id AS video_id,
+               v.word,
+               v.user_id,
+               v.collected_path,
+               a.label,
+               a.note,
+               a.updated_at
+
         FROM videos v
-        LEFT JOIN annotations a ON a.video_id = v.id
-        ORDER BY v.user_id, v.word, v.collected_path
-    """)
+
+        LEFT JOIN annotations a
+          ON a.video_id = v.id
+         AND a.annotator = ?
+
+        ORDER BY v.word, v.user_id
+    """, (role,))
+
     rows = cur.fetchall()
     conn.close()
 
@@ -608,14 +868,24 @@ def export_csv():
         import io
         out = io.StringIO()
         writer = csv.writer(out)
-        writer.writerow(["word","user_id","reference_path","collected_path","label","note","updated_at"])
+
+        writer.writerow([
+            "video_id","word","user_id",
+            "collected_path",
+            "label","note","updated_at"
+        ])
         yield out.getvalue()
         out.seek(0); out.truncate(0)
 
         for r in rows:
             writer.writerow([
-                r["word"], r["user_id"], r["reference_path"], r["collected_path"],
-                r["label"] or "", r["note"] or "", r["updated_at"] or ""
+                r["video_id"],
+                r["word"],
+                r["user_id"],
+                r["collected_path"],
+                r["label"] or "",
+                r["note"] or "",
+                r["updated_at"] or ""
             ])
             yield out.getvalue()
             out.seek(0); out.truncate(0)
@@ -623,12 +893,261 @@ def export_csv():
     return StreamingResponse(
         gen(),
         media_type="text/csv",
-        headers={"Content-Disposition": "attachment; filename=annotations_export.csv"}
+        headers={"Content-Disposition": f"attachment; filename=export_{role}.csv"}
     )
+
+
+@app.get("/api/admin/export_all.csv")
+def export_all(request: Request):
+
+    role = request.session.get("role")
+    if role != "Z":
+        raise HTTPException(403, "Admin only")
+
+    conn = db()
+    cur = conn.cursor()
+
+    # ---------------------------------------------------------
+    # Load all videos
+    # ---------------------------------------------------------
+    cur.execute("""
+        SELECT id, word, user_id, collected_path
+        FROM videos
+        ORDER BY id
+    """)
+    videos = cur.fetchall()
+
+    # ---------------------------------------------------------
+    # Load all annotations
+    # ---------------------------------------------------------
+    cur.execute("""
+        SELECT video_id, annotator, label, note
+        FROM annotations
+        ORDER BY video_id, annotator
+    """)
+    anns = cur.fetchall()
+
+    conn.close()
+
+    # ---------------------------------------------------------
+    # Build map: video_id -> list of annotations
+    # ---------------------------------------------------------
+    ann_map = {}
+    for a in anns:
+        ann_map.setdefault(a["video_id"], []).append(dict(a))
+
+    # ---------------------------------------------------------
+    # CSV Generator
+    # ---------------------------------------------------------
+    def gen():
+        import io
+        out = io.StringIO()
+        writer = csv.writer(out)
+
+        # ✅ Final Columns
+        writer.writerow([
+            "video_id",
+            "word",
+            "user_id",
+            "collected_path",
+
+            "label_1",
+            "note_1",
+
+            "label_2",
+            "note_2",
+
+            "review_status"
+        ])
+
+        yield out.getvalue()
+        out.seek(0)
+        out.truncate(0)
+
+        # ---------------------------------------------------------
+        # Process each video row
+        # ---------------------------------------------------------
+        for v in videos:
+
+            vid = v["id"]
+            word = v["word"]
+            user_id = v["user_id"]
+            path = v["collected_path"]
+
+            annotations = ann_map.get(vid, [])
+
+            # Defaults
+            label_1 = ""
+            note_1 = ""
+            label_2 = ""
+            note_2 = ""
+
+            # -------------------------------------------------
+            # Fill annotator 1 and 2
+            # -------------------------------------------------
+            if len(annotations) >= 1:
+                label_1 = annotations[0]["label"]
+                note_1 = annotations[0]["note"] or ""
+
+            if len(annotations) >= 2:
+                label_2 = annotations[1]["label"]
+                note_2 = annotations[1]["note"] or ""
+
+            # -------------------------------------------------
+            # Determine review_status
+            # -------------------------------------------------
+            if len(annotations) == 0:
+                status = "not_annotated"
+
+            elif len(annotations) == 1:
+                status = "one_missing"
+
+            else:
+                # Both exist
+                if label_1 == "correct" and label_2 == "correct":
+                    status = "ok"
+
+                elif label_1 == "comment" and label_2 == "comment":
+                    status = "both_commented"
+
+                else:
+                    status = "mismatch"
+
+            # -------------------------------------------------
+            # Write final row
+            # -------------------------------------------------
+            writer.writerow([
+                vid,
+                word,
+                user_id,
+                path,
+
+                label_1,
+                note_1,
+
+                label_2,
+                note_2,
+
+                status
+            ])
+
+            yield out.getvalue()
+            out.seek(0)
+            out.truncate(0)
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/csv",
+        headers={
+            "Content-Disposition": "attachment; filename=admin_full_export.csv"
+        }
+    )
+
+
+# ---------------- ADMIN REVIEW DASHBOARD ----------------
+
+@app.get("/isl/api/admin/review_summary")
+def admin_review_summary(request: Request):
+
+    # ---------------- Admin Check ----------------
+    role = request.session.get("role")
+    if role != "Z":
+        raise HTTPException(403, "Admin only")
+
+    conn = db()
+    cur = conn.cursor()
+
+    # ---------------- Load All Videos ----------------
+    cur.execute("""
+        SELECT id, word, user_id, collected_path
+        FROM videos
+        ORDER BY word, user_id
+    """)
+    videos = [dict(r) for r in cur.fetchall()]
+
+    # ---------------- Load All Annotations ----------------
+    cur.execute("""
+        SELECT video_id, annotator, label, note, updated_at
+        FROM annotations
+    """)
+    annotations = [dict(r) for r in cur.fetchall()]
+
+    conn.close()
+
+    # ---------------- Map: video_id -> annotations ----------------
+    ann_map = {}
+    for a in annotations:
+        ann_map.setdefault(a["video_id"], []).append(a)
+
+    # ---------------- Categories ----------------
+    both_comment = []     # both validators commented
+    mismatch = []         # one correct, one comment
+    one_missing = []      # only one validator annotated
+
+    # ---------------- Counts ----------------
+    not_annotated = 0     # no annotation yet
+    annotated = 0         # both correct
+
+    # ---------------- Categorize Videos ----------------
+    for v in videos:
+        vid = v["id"]
+
+        anns = ann_map.get(vid, [])
+
+        # only consider first 2 validators
+        anns = anns[:2]
+
+        # Case 1: Not annotated at all
+        if len(anns) == 0:
+            not_annotated += 1
+            continue
+
+        # Case 2: Only one validator annotated
+        if len(anns) == 1:
+            one_missing.append({
+                **v,
+                "annotations": anns
+            })
+            continue
+
+        # Case 3: Two annotations exist
+        labels = [x["label"] for x in anns]
+
+        # Fully annotated and correct
+        if all(l == "correct" for l in labels):
+            annotated += 1
+            continue
+
+        # Both commented
+        if all(l == "comment" for l in labels):
+            both_comment.append({
+                **v,
+                "annotations": anns
+            })
+            continue
+
+        # Mismatch (one correct, one comment)
+        if "correct" in labels and "comment" in labels:
+            mismatch.append({
+                **v,
+                "annotations": anns
+            })
+            continue
+
+    # ---------------- Final Response ----------------
+    return {
+        "annotated": annotated,
+        "not_annotated": not_annotated,
+
+        "one_missing": one_missing,
+        "mismatch": mismatch,
+        "both_comment": both_comment
+    }
+
 
 # ---------------- FRAMES API + SERVE ----------------
 
-@app.get("/api/frames")
+@app.get("/isl/api/frames")
 def frames_api(path: str = Query(...)):
     p = Path(path)
     if not p.exists() or not p.is_file():
@@ -644,7 +1163,7 @@ def frames_api(path: str = Query(...)):
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Frame extraction failed: {e}")
 
-@app.get("/frames/{key}/{name}")
+@app.get("/isl/frames/{key}/{name}")
 def frames_serve(key: str, name: str):
     p = (FRAMES_DIR / key / name).resolve()
     if not str(p).startswith(str((FRAMES_DIR / key).resolve())):
@@ -655,7 +1174,7 @@ def frames_serve(key: str, name: str):
 
 # ---------------- MEDIA (PREVIEW + SAFE RANGE) ----------------
 
-@app.get("/media")
+@app.get("/isl/media")
 def media(request: Request, path: str = Query(...)):
     p = Path(path)
     if not p.exists() or not p.is_file():

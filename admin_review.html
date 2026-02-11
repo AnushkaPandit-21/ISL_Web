@@ -1,0 +1,143 @@
+<!doctype html>
+<html>
+<head>
+  <title>Admin Review Dashboard</title>
+
+  <style>
+    body {
+      font-family: Arial;
+      background: #0b0f17;
+      color: white;
+      padding: 20px;
+    }
+
+    h1 {
+      color: #6ea8fe;
+    }
+
+    .box {
+      background: #121a27;
+      padding: 15px;
+      border-radius: 12px;
+      margin-bottom: 20px;
+    }
+
+    .item {
+      padding: 10px;
+      border-bottom: 1px solid rgba(255, 255, 255, 0.15);
+    }
+
+    .anno {
+      font-size: 13px;
+      margin-left: 15px;
+      margin-top: 5px;
+      color: #cccccc;
+    }
+
+    .empty {
+      color: gray;
+      font-style: italic;
+    }
+  </style>
+</head>
+
+<body>
+
+<h1>Admin Review Dashboard</h1>
+
+<!-- Summary -->
+<div class="box" id="summary">
+  Loading review summary...
+</div>
+
+<!-- Categories -->
+<div class="box">
+  <h2>Both Commented Videos</h2>
+  <div id="bothCommentList"></div>
+</div>
+
+<div class="box">
+  <h2>Mismatched Annotations</h2>
+  <div id="mismatchList"></div>
+</div>
+
+<div class="box">
+  <h2>One Missing Annotations</h2>
+  <div id="missingList"></div>
+</div>
+
+
+<script>
+const BASE = "/isl";
+
+/* ✅ Helper: Render one category list */
+function renderList(divId, list) {
+
+  const div = document.getElementById(divId);
+  div.innerHTML = "";
+
+  // Empty case
+  if (list.length === 0) {
+    div.innerHTML = `<p class="empty">No videos in this category ✅</p>`;
+    return;
+  }
+
+  // Render each video
+  list.forEach(v => {
+
+    let annoHTML = "";
+
+    // If annotations exist, show them
+    if (v.annotations) {
+      annoHTML = v.annotations.map(a => `
+        <div class="anno">
+          Annotator <b>${a.annotator}</b> :
+          <b>${a.label}</b>
+          ${a.note ? " - " + a.note : ""}
+        </div>
+      `).join("");
+    }
+
+    div.innerHTML += `
+      <div class="item">
+        <b>Video ID:</b> ${v.id} |
+        <b>Word:</b> ${v.word} |
+        <b>User:</b> ${v.user_id}
+        ${annoHTML}
+      </div>
+    `;
+  });
+}
+
+/* ✅ Load dashboard data */
+async function loadReview() {
+
+  const res = await fetch(BASE + "/api/admin/review_summary");
+
+  if (!res.ok) {
+    alert("❌ Admin only or session expired. Please login again.");
+    return;
+  }
+
+  const data = await res.json();
+
+  /* ✅ Summary */
+  document.getElementById("summary").innerHTML =
+    "<b>Annotated (Correct):</b> " + data.annotated + "<br>" +
+    "<b>Not Annotated:</b> " + data.not_annotated + "<br>" +
+    "<b>One Missing:</b> " + data.one_missing.length + "<br>" +
+    "<b>Mismatched:</b> " + data.mismatch.length + "<br>" +
+    "<b>Both Commented:</b> " + data.both_comment.length;
+
+  /* ✅ Render all categories */
+  renderList("bothCommentList", data.both_comment);
+  renderList("mismatchList", data.mismatch);
+  renderList("missingList", data.one_missing);
+}
+
+/* Run */
+loadReview();
+</script>
+
+</body>
+</html>
