@@ -7,12 +7,29 @@ import string
 import math
 from pathlib import Path
 from typing import Optional, List, Iterator, Tuple, Dict
-
 from fastapi.responses import RedirectResponse
 from starlette.middleware.sessions import SessionMiddleware
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, StreamingResponse, FileResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
+from passlib.context import CryptContext
+
+# Use PBKDF2-SHA256 for password hashing to avoid bcrypt backend issues
+pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
+
+# ---------------- PASSWORD HELPERS ----------------
+
+def verify_password(plain_password: str, hashed_password: str) -> bool:
+    return pwd_context.verify(plain_password, hashed_password)
+
+
+def require_login(request: Request) -> str:
+    """Return the role of the logged-in user, or raise 401."""
+    role = request.session.get("role")
+    if not role:
+        raise HTTPException(status_code=401, detail="Not logged in")
+    return role
+
 
 APP_DIR = Path(__file__).parent.resolve()
 DB_PATH = APP_DIR / "annotations.db"
@@ -55,16 +72,11 @@ app = FastAPI(title="ISL Annotation Tool (User-wise, Option A: all reference wor
 
 app.add_middleware(
     SessionMiddleware,
-    secret_key="isl_annotation_secret_987654",
-
-    # ✅ Explicit cookie name
+    secret_key="isl_ann_2026_xK9#mP2@qR7",  # changed → forces all old sessions to expire immediately
     session_cookie="isl_session",
-
-    # ✅ Works well for normal browser navigation
     same_site="lax",
-
-    # ✅ Set True only if you use HTTPS
     https_only=False,
+    max_age=28800,  # 8 hours — sessions expire automatically
 )
 
 app.add_middleware(
@@ -97,7 +109,7 @@ def init_db():
     conn = db()
     cur = conn.cursor()
 
-    # ✅ videos table
+    # videos table
     cur.execute("""
         CREATE TABLE IF NOT EXISTS videos (
             id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -108,7 +120,7 @@ def init_db():
         )
     """)
 
-    # ✅ annotations table (double annotation)
+    # annotations table (double annotation)
     cur.execute("""
         CREATE TABLE IF NOT EXISTS annotations (
             video_id INTEGER,
@@ -117,6 +129,15 @@ def init_db():
             note TEXT,
             updated_at TEXT DEFAULT (datetime('now')),
             PRIMARY KEY (video_id, annotator)
+        )
+    """)
+
+    # users table for login
+    cur.execute("""
+        CREATE TABLE IF NOT EXISTS users (
+            username TEXT PRIMARY KEY,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL
         )
     """)
 
@@ -513,16 +534,9 @@ def startup():
 
 @app.get("/isl/", response_class=HTMLResponse)
 def index(request: Request):
-
-    # ✅ If not logged in → go to login page
-    return RedirectResponse(url="/isl/login")
-
-    # ✅ If logged in → load annotation tool
-    html = APP_DIR / "index_5.html"
-    if not html.exists():
-        return HTMLResponse("<h3>index.html not found</h3>", status_code=404)
-
-    return HTMLResponse(html.read_text(encoding="utf-8"))
+    if not request.session.get("role"):
+        return RedirectResponse(url="/isl/login")
+    return RedirectResponse(url="/isl/tool")
 
 @app.get("/isl/admin", response_class=HTMLResponse)
 def admin_page(request: Request):
@@ -538,9 +552,8 @@ def admin_page(request: Request):
     return HTMLResponse(html.read_text(encoding="utf-8"))
 
 @app.get("/isl/tool", response_class=HTMLResponse)
+@app.get("/isl/tools", response_class=HTMLResponse)
 def tool(request: Request):
-
-    # must be logged in
     if not request.session.get("role"):
         return RedirectResponse(url="/isl/login")
 
@@ -548,8 +561,13 @@ def tool(request: Request):
     return HTMLResponse(html.read_text(encoding="utf-8"))
 
 
+@app.post("/isl/api/logout")
+def logout(request: Request):
+    request.session.clear()
+    return {"ok": True}
 
-@app.get("/isl/login", response_class=HTMLResponse)
+
+@app.get("/isl/login_page", response_class=HTMLResponse)
 def login_page():
     return HTMLResponse("""
     <html>
@@ -579,11 +597,12 @@ def login_page():
           border-radius:8px;
           border:none;
           outline:none;
+          margin-bottom:10px;
           text-align:center;
         }
         button{
           padding:10px 20px;
-          margin-top:15px;
+          margin-top:10px;
           border:none;
           border-radius:10px;
           cursor:pointer;
@@ -595,11 +614,10 @@ def login_page():
     <body>
       <div class="box">
         <h2>Annotation Tool Login</h2>
-        <p>Enter key: <b>user_A1 ... user_U2</b> or <b>user_Z</b></p>
 
-        <input id="keyBox" placeholder="user_A"/>
+        <input id="usernameBox" placeholder="Username" />
+        <input id="passwordBox" type="password" placeholder="Password" />
 
-        <br/>
         <button onclick="doLogin()">Sign In</button>
 
         <p id="msg"></p>
@@ -607,21 +625,22 @@ def login_page():
 
       <script>
       async function doLogin(){
-        const key = document.getElementById("keyBox").value.trim();
 
-        // ✅ Correct API path (must include /isl/)
+        const username = document.getElementById("usernameBox").value.trim();
+        const password = document.getElementById("passwordBox").value.trim();
+
         const res = await fetch("/isl/api/login", {
           method:"POST",
           headers: {"Content-Type":"application/json"},
-          body: JSON.stringify({key})
+          body: JSON.stringify({username, password})
         });
 
         if(res.ok){
-          // ✅ Redirect into annotation tool
           window.location.href = "/isl/tool";
         } else {
+          const data = await res.json();
           document.getElementById("msg").innerText =
-            "❌ Invalid Key!";
+            "❌ " + (data.detail || "Login failed");
         }
       }
       </script>
@@ -630,31 +649,49 @@ def login_page():
     """)
 
 
+# Simple alias so that both /isl/login and /isl/login_page work
+@app.get("/isl/login", response_class=HTMLResponse)
+def login_alias():
+    return login_page()
+
+
 # ------------------------------------
 
 @app.post("/isl/api/login")
 async def login(data: dict, request: Request):
 
-    key = data.get("key", "").strip()
+    username = data.get("username", "").strip()
+    password = data.get("password", "").strip()
 
-    if not key.startswith("user_"):
-        raise HTTPException(status_code=401, detail="Invalid login key")
+    if not username or not password:
+        raise HTTPException(status_code=400, detail="Username and password required")
 
-    role = key.replace("user_", "").upper()
+    conn = db()
+    cur = conn.cursor()
 
-    # Admin
-    if role == "Z":
-        request.session["role"] = "Z"
-        return {"ok": True, "role": "Z"}
+    cur.execute("""
+        SELECT password_hash, role
+        FROM users
+        WHERE username = ?
+    """, (username,))
 
-    # Normal roles A–T
-    if role not in ROLE_RANGES:
-        raise HTTPException(status_code=401, detail="Invalid login key")
+    row = cur.fetchone()
+    conn.close()
 
+    if not row:
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    stored_hash = row["password_hash"]
+    role = row["role"]
+
+    if not verify_password(password, stored_hash):
+        raise HTTPException(status_code=401, detail="Invalid username or password")
+
+    # ✅ Store session
+    request.session["username"] = username
     request.session["role"] = role
+
     return {"ok": True, "role": role}
-
-
 
 
 # ---------------- WHO AM I (ROLE CHECK) ----------------
@@ -672,7 +709,8 @@ def me(request: Request):
 # ---------------- USER API ----------------
 
 @app.get("/isl/api/users")
-def list_users():
+def list_users(request: Request):
+    require_login(request)
     conn = db()
     cur = conn.cursor()
     cur.execute("SELECT DISTINCT user_id FROM videos ORDER BY user_id")
@@ -732,8 +770,10 @@ def user_word_detail(user_id: str, word: str, request: Request):
 
     words = get_reference_words()
 
-    # ✅ Restrict access for normal users
+    # Restrict access for normal users
     if role != "Z":
+        if role not in ROLE_RANGES:
+            raise HTTPException(status_code=403, detail="Invalid role")
         start, end = ROLE_RANGES[role]
         allowed_words = words[start:end]
 
@@ -1148,7 +1188,8 @@ def admin_review_summary(request: Request):
 # ---------------- FRAMES API + SERVE ----------------
 
 @app.get("/isl/api/frames")
-def frames_api(path: str = Query(...)):
+def frames_api(request: Request, path: str = Query(...)):
+    require_login(request)
     p = Path(path)
     if not p.exists() or not p.is_file():
         raise HTTPException(status_code=404, detail="File not found")
@@ -1164,7 +1205,8 @@ def frames_api(path: str = Query(...)):
         raise HTTPException(status_code=500, detail=f"Frame extraction failed: {e}")
 
 @app.get("/isl/frames/{key}/{name}")
-def frames_serve(key: str, name: str):
+def frames_serve(request: Request, key: str, name: str):
+    require_login(request)
     p = (FRAMES_DIR / key / name).resolve()
     if not str(p).startswith(str((FRAMES_DIR / key).resolve())):
         raise HTTPException(status_code=403, detail="Invalid path")
@@ -1176,6 +1218,7 @@ def frames_serve(key: str, name: str):
 
 @app.get("/isl/media")
 def media(request: Request, path: str = Query(...)):
+    require_login(request)
     p = Path(path)
     if not p.exists() or not p.is_file():
         raise HTTPException(status_code=404, detail="File not found")

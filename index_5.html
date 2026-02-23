@@ -251,7 +251,7 @@
 
       <input id="wordSearch" type="text" placeholder="Type word + Enter" />
 
-      <a class="btn primary" href="/isl/api/export.csv" target="_blank">⬇ Download CSV</a>
+      <a class="btn primary" href="/isl/api/admin/export_all.csv" target="_blank">⬇ Download CSV</a>
       
       <!-- ✅ Admin Review Button -->
       <button class="btn bad" id="adminReviewBtn" style="display:none;">Admin Review</button>
@@ -347,8 +347,12 @@ document.getElementById("wordSearch").addEventListener("keydown", (e) => {
 
 async function loadUsers(){
 
-  // ✅ STEP 3: Detect Admin Role correctly
+  // Check authentication — redirect to login if not logged in
   const meRes = await fetch(apiUrl("/api/me"));
+  if (!meRes.ok) {
+    window.location.href = "/isl/login";
+    return;
+  }
   const meData = await meRes.json();
 
   if (meData.role === "Z") {
