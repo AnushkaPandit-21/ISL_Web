@@ -94,6 +94,7 @@
     }
     .btn:hover{ background: var(--btnHover); }
     .btn:disabled{ opacity:.45; cursor:not-allowed; }
+    .btn.disabled{ opacity:.45; cursor:not-allowed; }
     .btn.primary{
       border-color: rgba(110,168,254,.35);
       background: rgba(110,168,254,.12);
@@ -139,8 +140,15 @@
       align-items:start;
     }
 
+    /* Reference panel stays visible while scrolling through clips */
+    .refPanel{
+      position: sticky;
+      top: 70px;   /* clears the sticky topbar (~56px) + a small gap */
+    }
+
     @media (max-width: 980px){
       .layout{ grid-template-columns: 1fr; }
+      .refPanel{ position: static; }  /* on mobile, stack normally */
     }
 
     .panel{
@@ -173,6 +181,21 @@
       display:flex;
       flex-direction:column;
       gap: 10px;
+    }
+
+    .overallProgressWrap{
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 10px 12px 14px;
+      border-top: 1px solid var(--border);
+      gap: 4px;
+    }
+    .overallProgressLabel{
+      font-size: 11px;
+      color: var(--muted);
+      letter-spacing: .3px;
+      text-transform: uppercase;
     }
     video.refVideo{
       width: 100%;
@@ -224,7 +247,39 @@
     }
     .row{ display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
 
+    .wrongPanel{
+      display: none;
+      flex-direction: column;
+      gap: 6px;
+      padding: 8px 10px;
+      background: rgba(180,35,24,.08);
+      border: 1px solid rgba(180,35,24,.28);
+      border-radius: 10px;
+    }
+    .wrongPanel select,
+    .wrongPanel input[type="text"]{
+      min-width: unset;
+      width: 100%;
+      font-size: 13px;
+      padding: 7px 10px;
+      background: rgba(255,255,255,.06);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 8px;
+      outline: none;
+    }
+
     .slider{ width:100%; }
+
+    .clipProgress{
+      height: 5px;
+      background: rgba(255,255,255,.07);
+    }
+    .clipProgressFill{
+      height: 100%;
+      background: var(--ok);
+      transition: width .35s ease;
+    }
 
     .emptyState{
       padding: 16px;
@@ -238,7 +293,7 @@
 <body>
   <div class="shell">
     <div class="topbar">
-      <label>User</label>
+      <label>Performer</label>
       <select id="userSelect"></select>
 
       <button class="btn" id="prevBtn">◀ Previous</button>
@@ -251,10 +306,12 @@
 
       <input id="wordSearch" type="text" placeholder="Type word + Enter" />
 
-      <a class="btn primary" href="/isl/api/export.csv" target="_blank">⬇ Download CSV</a>
+      <a class="btn primary" id="downloadCsvBtn" href="/isl/api/admin/export_all.csv" target="_blank">⬇ Download CSV</a>
       
       <!-- ✅ Admin Review Button -->
       <button class="btn bad" id="adminReviewBtn" style="display:none;">Admin Review</button>
+
+      <button class="btn" id="logoutBtn" onclick="doLogout()" style="margin-left:auto;">Logout</button>
     </div>
     <div class="titleRow">
       <div>
@@ -266,7 +323,7 @@
 
     <div class="layout">
       <!-- LEFT: Reference -->
-      <div class="panel">
+      <div class="panel refPanel">
         <div class="panelHeader">
           <h2>Reference</h2>
           <span class="badge" id="refWordBadge">—</span>
@@ -277,6 +334,30 @@
             <!-- Tip: Use keyboard <b>N</b> (next) and <b>P</b> (previous) -->
           </div>
         </div>
+
+        <!-- Overall progress ring -->
+        <div class="overallProgressWrap">
+          <svg viewBox="0 0 120 120" width="150" height="150" aria-label="Overall annotation progress">
+            <!-- track -->
+            <circle cx="60" cy="60" r="50" fill="none"
+              stroke="rgba(255,255,255,.07)" stroke-width="9"/>
+            <!-- fill -->
+            <circle id="overallRing" cx="60" cy="60" r="50" fill="none"
+              stroke="#1a7f37" stroke-width="9"
+              stroke-linecap="round"
+              stroke-dasharray="314.16" stroke-dashoffset="314.16"
+              transform="rotate(-90 60 60)"
+              style="transition:stroke-dashoffset .55s ease"/>
+            <!-- count -->
+            <text x="60" y="57" text-anchor="middle"
+              fill="#e7eefc" font-size="17" font-weight="bold"
+              id="overallCountText">—</text>
+            <!-- sub-label -->
+            <text x="60" y="74" text-anchor="middle"
+              fill="#7083a3" font-size="9.5">videos annotated</text>
+          </svg>
+          <div class="overallProgressLabel">Your overall progress</div>
+        </div>
       </div>
 
       <!-- RIGHT: Collected -->
@@ -284,6 +365,9 @@
         <div class="panelHeader">
           <h2>Collected Clips (Selected User)</h2>
           <span class="badge" id="clipsBadge">0 clips</span>
+        </div>
+        <div class="clipProgress">
+          <div id="clipProgressFill" class="clipProgressFill" style="width:0%"></div>
         </div>
         <div id="grid" class="grid"></div>
         <div id="emptyState" class="emptyState" style="display:none;">
@@ -304,6 +388,7 @@ const BASE = "/isl";
 let users = [];
 let currentUser = null;
 let userWords = [];
+let wordCounts = {};
 let currentWord = null;
 let meta = null;
 let isAdmin = false;
@@ -321,6 +406,11 @@ function mediaUrl(p){
 
 function framesApiUrl(p){
   return apiUrl(`/api/frames?path=${encodeURIComponent(p)}`);
+}
+
+async function doLogout(){
+  await fetch(apiUrl("/api/logout"), {method:"POST"});
+  window.location.href = "/isl/login";
 }
 
 function frameUrl(key, idx){
@@ -347,8 +437,12 @@ document.getElementById("wordSearch").addEventListener("keydown", (e) => {
 
 async function loadUsers(){
 
-  // ✅ STEP 3: Detect Admin Role correctly
+  // Check authentication — redirect to login if not logged in
   const meRes = await fetch(apiUrl("/api/me"));
+  if (!meRes.ok) {
+    window.location.href = "/isl/login";
+    return;
+  }
   const meData = await meRes.json();
 
   if (meData.role === "Z") {
@@ -359,24 +453,53 @@ async function loadUsers(){
       "inline-block";
   }
 
-  // ✅ Load users list
-  const res = await fetch(apiUrl("/api/users"));
+  // Set CSV download link based on role
+  const downloadBtn = document.getElementById("downloadCsvBtn");
+  if (isAdmin) {
+    downloadBtn.href = apiUrl("/api/admin/export_all.csv");
+  } else {
+    downloadBtn.href = apiUrl("/api/export.csv");
+    // Start disabled until progress is confirmed complete
+    downloadBtn.classList.add("disabled");
+    downloadBtn.onclick = (e) => {
+      e.preventDefault();
+      alert("All the videos haven't been annotated yet.");
+    };
+  }
+
+  // ✅ Load users list + per-user completion
+  const [res, compRes] = await Promise.all([
+    fetch(apiUrl("/api/users")),
+    fetch(apiUrl("/api/user_completion"))
+  ]);
   const data = await res.json();
+  const compData = compRes.ok ? await compRes.json() : {};
+  const userComp = compData.user_completion || {};
 
   users = data.users;
 
   document.getElementById("progressBadge").textContent =
     `Overall labeled: ${data.labeled_videos}/${data.total_videos}
-     | Users: ${users.length}
+     | Performers: ${users.length}
      | Ref words: ${data.reference_words ?? "?"}`;
 
   const userSel = document.getElementById("userSelect");
   userSel.innerHTML = "";
 
+  if (users.length === 0) {
+    const opt = document.createElement("option");
+    opt.textContent = "No performers found";
+    opt.disabled = true;
+    userSel.appendChild(opt);
+  }
+
   for (const u of users){
     const opt = document.createElement("option");
     opt.value = u;
-    opt.textContent = u;
+    const uc = userComp[u];
+    opt.textContent = uc
+      ? `Performer ${u}  (${uc.completed_words}/${uc.total_words} words done)`
+      : `Performer ${u}`;
     userSel.appendChild(opt);
   }
 
@@ -399,6 +522,7 @@ async function loadUser(userId){
 
   const data = await res.json();
   userWords = data.words;
+  wordCounts = data.word_counts || {};
 
   document.getElementById("countBadge").textContent =
     `${userWords.length} words`;
@@ -413,7 +537,8 @@ async function loadUser(userId){
   for (const w of userWords){
     const opt = document.createElement("option");
     opt.value = w;
-    opt.textContent = w;
+    const c = wordCounts[w];
+    opt.textContent = c ? `${w}  (${c.annotated}/${c.total})` : w;
     wordSel.appendChild(opt);
   }
 
@@ -464,8 +589,27 @@ async function loadWord(word){
 
   const emptyState = document.getElementById("emptyState");
   const clipsBadge = document.getElementById("clipsBadge");
+  const progressFill = document.getElementById("clipProgressFill");
 
-  clipsBadge.textContent = `${meta.videos.length} clips`;
+  const totalClips = meta.videos.length;
+  const annotatedClips = meta.videos.filter(v => v.label).length;
+  const pct = totalClips > 0 ? (annotatedClips / totalClips) * 100 : 0;
+
+  // Update the word dropdown option with live count
+  const wordSel = document.getElementById("wordSelect");
+  const curOpt = wordSel.querySelector(`option[value="${word}"]`);
+  if (curOpt) curOpt.textContent = `${word}  (${annotatedClips}/${totalClips})`;
+
+  if (isAdmin) {
+    clipsBadge.textContent = `${totalClips} clips`;
+    document.querySelector(".clipProgress").style.display = "none";
+  } else {
+    clipsBadge.textContent = `${annotatedClips}/${totalClips} annotated`;
+    progressFill.style.width = pct + "%";
+    document.querySelector(".clipProgress").style.display = "block";
+  }
+  loadOverallProgress();   // refresh the ring on every word load & after every annotation
+  refreshUserCompletion(); // refresh user dropdown completion counts
 
   if (meta.videos.length === 0){
     emptyState.style.display = "block";
@@ -568,18 +712,73 @@ async function loadWord(word){
       await loadWord(currentWord);
     };
 
-    const commentBtn = document.createElement("button");
-    commentBtn.className = "btn bad";
-    commentBtn.textContent =
-      (v.label === "comment") ? "💬 Comment (saved)" : "💬 Comment";
+    // ── Wrong button ──
+    const wrongBtn = document.createElement("button");
+    wrongBtn.className = "btn bad";
+    wrongBtn.textContent = (v.label === "comment") ? "❌ Wrong (saved)" : "❌ Wrong";
 
+    // ── Wrong reason panel (hidden until wrongBtn is clicked) ──
+    const wrongPanel = document.createElement("div");
+    wrongPanel.className = "wrongPanel";
+    wrongPanel.style.display = "none";   // set inline so the toggle reads it correctly on first click
 
-    commentBtn.onclick = async () => {
-      const reason = prompt("Why is this commented? (required)");
-      if (!reason) return;
+    const whySelect = document.createElement("select");
+    const placeholderOpt = document.createElement("option");
+    placeholderOpt.value = "";
+    placeholderOpt.textContent = "Why wrong?";
+    placeholderOpt.disabled = true;
+    placeholderOpt.selected = true;
+    whySelect.appendChild(placeholderOpt);
 
-      await saveLabel(v.id, "comment", reason.trim());
+    const wrongReasons = [
+      "The video is blur",
+      "Cannot see hands in the frame",
+      "Wrong gesture",
+      "Dissimilarity in the gestures from the user",
+      "Others",
+    ];
+    for (const r of wrongReasons) {
+      const opt = document.createElement("option");
+      opt.value = r;
+      opt.textContent = r;
+      whySelect.appendChild(opt);
+    }
+
+    const othersInput = document.createElement("input");
+    othersInput.type = "text";
+    othersInput.placeholder = "Describe the issue…";
+    othersInput.style.display = "none";
+
+    whySelect.onchange = () => {
+      othersInput.style.display = whySelect.value === "Others" ? "block" : "none";
+    };
+
+    const confirmWrongBtn = document.createElement("button");
+    confirmWrongBtn.className = "btn bad";
+    confirmWrongBtn.textContent = "Confirm";
+
+    confirmWrongBtn.onclick = async () => {
+      if (!whySelect.value) {
+        alert("Please select a reason.");
+        return;
+      }
+      let note;
+      if (whySelect.value === "Others") {
+        note = othersInput.value.trim();
+        if (!note) { alert("Please describe the issue."); return; }
+      } else {
+        note = whySelect.value;
+      }
+      await saveLabel(v.id, "comment", note);
       await loadWord(currentWord);
+    };
+
+    wrongPanel.appendChild(whySelect);
+    wrongPanel.appendChild(othersInput);
+    wrongPanel.appendChild(confirmWrongBtn);
+
+    wrongBtn.onclick = () => {
+      wrongPanel.style.display = wrongPanel.style.display === "none" ? "flex" : "none";
     };
 
     // Always show video card
@@ -589,12 +788,13 @@ async function loadWord(word){
     body.appendChild(metaLine);
     body.appendChild(status);
 
-// Only normal users get annotation buttons
+    // Only normal users get annotation buttons
     if (!isAdmin) {
       row.appendChild(loadFramesBtn);
       row.appendChild(goodBtn);
-      row.appendChild(commentBtn);
+      row.appendChild(wrongBtn);
       body.appendChild(row);
+      body.appendChild(wrongPanel);
     } else {
   // Admin mode message
       const adminMsg = document.createElement("div");
@@ -607,6 +807,55 @@ async function loadWord(word){
     grid.appendChild(card);
   }
 
+}
+
+/* ---------- Refresh user-dropdown completion counts ---------- */
+
+async function refreshUserCompletion() {
+  const res = await fetch(apiUrl("/api/user_completion"));
+  if (!res.ok) return;
+  const { user_completion: uc } = await res.json();
+  const userSel = document.getElementById("userSelect");
+  for (const opt of userSel.options) {
+    const u = opt.value;
+    const c = uc[u];
+    opt.textContent = c ? `${u}  (${c.completed_words}/${c.total_words} words done)` : u;
+  }
+}
+
+/* ---------------- Overall Progress Ring ---------------- */
+
+async function loadOverallProgress() {
+  const res = await fetch(apiUrl("/api/my_progress"));
+  if (!res.ok) return;
+  const data = await res.json();
+
+  const total = data.total;
+  const annotated = data.annotated;
+  const pct = total > 0 ? annotated / total : 0;
+  const circumference = 314.16;
+
+  document.getElementById("overallRing").style.strokeDashoffset =
+    circumference * (1 - pct);
+  document.getElementById("overallCountText").textContent =
+    `${annotated}/${total}`;
+  document.querySelector(".overallProgressLabel").textContent =
+    isAdmin ? "Overall progress" : "Your overall progress";
+
+  // Enable/disable the CSV download button for annotators
+  if (!isAdmin) {
+    const downloadBtn = document.getElementById("downloadCsvBtn");
+    if (annotated >= total && total > 0) {
+      downloadBtn.classList.remove("disabled");
+      downloadBtn.onclick = null;           // restore normal link behaviour
+    } else {
+      downloadBtn.classList.add("disabled");
+      downloadBtn.onclick = (e) => {
+        e.preventDefault();
+        alert("All the videos haven't been annotated yet.");
+      };
+    }
+  }
 }
 
 /* ---------------- Save Annotation ---------------- */
